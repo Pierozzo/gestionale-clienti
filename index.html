@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gestionale Clienti P.IVA</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js"></script>
+    <style>
+        body { font-family: system-ui, -apple-system, sans-serif; }
+        .qr-scanner-overlay { backdrop-filter: blur(4px); }
+    </style>
+</head>
+<body class="bg-gradient-to-br from-blue-50 to-indigo-100 min-h-screen">
+    <div id="app"></div>
+
+    <script>
+        // Stato dell'applicazione
+        let state = {
+            clients: [],
+            searchTerm: '',
+            filterCategory: 'all',
+            editingId: null,
+            editForm: {},
+            showAddForm: false,
+            showPasteArea: false,
+            showQRScanner: false,
+            newClient: { piva: '', nome: '', categoria: '', indirizzo: '', telefono: '', email: '' }
+        };
+
+        let videoStream = null;
+        let scanningInterval = null;
+
+        // Icone SVG
+        const icons = {
+            search: '<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>',
+            upload: '<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/></svg>',
+            users: '<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>',
+            plus: '<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>',
+            edit: '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>',
+            check: '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>',
+            x: '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>',
+            fileText: '<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>',
+            building: '<svg class="w-10 h-10" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"/></svg>',
+            qrcode: '<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z"/></svg>'
+        };
+
+        // Funzioni utilità
+        function updateState(updates) {
+            state = { ...state, ...updates };
+            render();
+        }
+
+        function handleFileUpload(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                const text = event.target.result;
+                const lines = text.split('\n').filter(line => line.trim());
+                const separator = text.includes('\t') ? '\t' : text.includes(';') ? ';' : ',';
+                const headers = lines[0].split(separator).map(h => h.trim().toLowerCase());
+                const parsedClients = [];
+
+                for (let i = 1; i < lines.length; i++) {
+                    const values = lines[i].split(separator).map(v => v.trim());
+                    const client = { id: Date.now() + i };
+                    
+                    headers.forEach((header, index) => {
+                        if (header.includes('piva') || header.includes('partita') || header.includes('vat')) {
+                            client.piva = values[index];
+                        } else if (header.includes('nome') || header.includes('ragione') || header.includes('name')) {
+                            client.nome = values[index];
+                        } else if (header.includes('categoria') || header.includes('tipo')) {
+                            client.categoria = values[index];
+                        } else if (header.includes('indirizzo') || header.includes('address')) {
+                            client.indirizzo = values[index];
+                        } else if (header.includes('telefono') || header.includes('phone') || header.includes('tel')) {
+                            client.telefono = values[index];
+                        } else if (header.includes('email') || header.includes('mail')) {
+                            client.email = values[index];
+                        }
+                    });
+                    
+                    if (client.piva || client.nome) {
+                        parsedClients.push(client);
+                    }
+                }
+                
+                updateState({ clients: parsedClients });
+            };
+            reader.readAsText(file);
+        }
+
+        function handlePasteText() {
+            const pasteText = document.getElementById('pasteTextarea').value;
+            if (!pasteText.trim()) {
+                alert('Incolla del testo prima di procedere');
+                return;
+            }
+
+            const lines = pasteText.split('\n').filter(line => line.trim());
+            const separator = pasteText.includes('\t') ? '\t' : pasteText.includes(';') ? ';' : ',';
+            const headers = lines[0].split(separator).map(h => h.trim().toLowerCase());
+            const parsedClients = [];
+
+            for (let i = 1; i < lines.length; i++) {
+                const values = lines[i].split(separator).map(v => v.trim());
+                const client = { id: Date.now() + i };
+                
+                headers.forEach((header, index) => {
+                    if (header.includes('piva') || header.includes('partita') || header.includes('vat')) {
+                        client.piva = values[index];
+                    } else if (header.includes('nome') || header.includes('ragione') || header.includes('name')) {
+                        client.nome = values[index];
+                    } else if (header.includes('categoria') || header.includes('tipo')) {
+                        client.categoria = values[index];
+                    } else if (header.includes('indirizzo') || header.includes('address')) {
+                        client.indirizzo = values[index];
+                    } else if (header.includes('telefono') || header.includes('phone') || header.includes('tel')) {
+                        client.telefono = values[index];
+                    } else if (header.includes('email') || header.includes('mail')) {
+                        client.email = values[index];
+                    }
+                });
+                
+                if (client.piva || client.nome) {
+                    parsedClients.push(client);
+                }
+            }
+            
+            updateState({ 
+                clients: [...state.clients, ...parsedClients],
+                showPasteArea: false
+            });
+            alert(`${parsedClients.length} clienti aggiunti con successo!`);
+        }
+
+        function addClient() {
+            if (!state.newClient.piva || !state.newClient.nome) {
+                alert('P.IVA e Nome sono obbligatori');
+                return;
+            }
+            updateState({
+                clients: [...state.clients, { ...state.newClient, id: Date.now() }],
+                newClient: { piva: '', nome: '', categoria: '', indirizzo: '', telefono: '', email: '' },
+                showAddForm: false
+            });
+        }
+
+        // QR Code Scanner
+        async function startQRScanner() {
+            updateState({ showQRScanner: true });
+            
+            try {
+                videoStream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: 'environment' } 
+                });
+                
+                setTimeout(() => {
+                    const video = document.getElementById('qrVideo');
+                    if (video) {
+                        video.srcObject = videoStream;
+                        video.play();
+                        scanQRCode();
+                    }
+                }, 100);
+            } catch (error) {
+                alert('Errore accesso fotocamera. Assicurati di aver dato i permessi.');
+                stopQRScanner();
+            }
+        }
+
+        function stopQRScanner() {
+            if (videoStream) {
+                videoStream.getTracks().forEach(track => track.stop());
+                videoStream = null;
+            }
+            if (scanningInterval) {
+                clearInterval(scanningInterval);
+                scanningInterval = null;
+            }
+            updateState({ showQRScanner: false });
+        }
+
+        function scanQRCode() {
+            const video = document.getElementById('qrVideo');
+            const canvas = document.getElementById('qrCanvas');
+            
+            if (!video || !canvas) return;
+            
+            scanningInterval = setInterval(() => {
+                const context = canvas.getContext('2d');
+                
+                if (video.readyState === video.HAVE_ENOUGH_DATA) {
+                    canvas.width = video.videoWidth;
+                    canvas.height = video.videoHeight;
+                    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+                    
+                    const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+                    const code = jsQR(imageData.data, imageData.width, imageData.height);
+                    
+                    if (code) {
+                        handleQRCodeData(code.data);
+                        stopQRScanner();
+                    }
+                }
+            }, 300);
+        }
+
+        function handleQRCodeData(data) {
+            try {
+                let clientData;
+                try {
+                    clientData = JSON.parse(data);
+                } catch {
+                    const parts = data.split(',');
+                    if (parts.length >= 2) {
+                        clientData = {
+                            piva: parts[0]?.trim(),
+                            nome: parts[1]?.trim(),
+                            categoria: parts[2]?.trim() || '',
+                            telefono: parts[3]?.trim() || '',
+                            email: parts[4]?.trim() || '',
+                            indirizzo: parts[5]?.trim() || ''
+                        };
+                    } else {
+                        throw new Error('Formato non valido');
+                    }
+                }
+
+                const newClient = {
+                    id: Date.now(),
+                    piva: clientData.piva || '',
+                    nome: clientData.nome || '',
+                    categoria: clientData.categoria || '',
+                    telefono: clientData.telefono || '',
+                    email: clientData.email || '',
+                    indirizzo: clientData.indirizzo || ''
+                };
+
+                updateState({ clients: [...state.clients, newClient] });
+                alert(`✅ Cliente "${newClient.nome}" aggiunto con successo!`);
+            } catch (error) {
+                alert('Errore nel leggere il QR code. Formato non riconosciuto.');
+            }
+        }
+
+        // Filtri e ricerca
+        function getFilteredClients() {
+            return state.clients.filter(client => {
+                const matchesSearch = 
+                    (client.nome?.toLowerCase().includes(state.searchTerm.toLowerCase())) ||
+                    (client.piva?.toLowerCase().includes(state.searchTerm.toLowerCase())) ||
+                    (client.email?.toLowerCase().includes(state.searchTerm.toLowerCase())) ||
+                    (client.telefono?.includes(state.searchTerm));
+                
+                const matchesCategory = 
+                    state.filterCategory === 'all' || 
+                    client.categoria?.toLowerCase() === state.filterCategory.toLowerCase();
+                
+                return matchesSearch && matchesCategory;
+            });
+        }
+
+        function getCategories() {
+            const cats = new Set(state.clients.map(c => c.categoria).filter(Boolean));
+            return Array.from(cats);
+        }
+
+        // Render
+        function render() {
+            const filteredClients = getFilteredClients();
+            const categories = getCategories();
+
+            document.getElementById('app').innerHTML = `
+                <div class="max-w-7xl mx-auto p-4 md:p-6">
+                    <!-- Header -->
+                    <div class="bg-white rounded-2xl shadow-lg p-6 md:p-8 mb-6">
+                        <div class="flex flex-col md:flex-row items-center justify-between mb-6 gap-4">
+                            <div class="flex items-center gap-3">
+                                ${icons.building}
+                                <div>
+                                    <h1 class="text-2xl md:text-3xl font-bold text-gray-800">Gestionale Clienti</h1>
+                                    <p class="text-gray-500 text-sm">Organizza e ricerca i tuoi clienti con P.IVA</p>
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-3 text-sm">
+                                ${icons.users}
+                                <span class="font-semibold text-gray-700">${state.clients.length} clienti</span>
+                            </div>
+                        </div>
+
+                        <!-- Pulsanti Azioni -->
+                        <div class="flex gap-3 items-center flex-wrap">
+                            <label class="flex-1 min-w-[150px] cursor-pointer">
+                                <div class="border-2 border-dashed border-indigo-300 rounded-lg p-4 hover:bg-indigo-50 transition-all flex items-center justify-center gap-2">
+                                    ${icons.upload}
+                                    <span class="text-indigo-600 font-medium text-sm">Carica file</span>
+                                </div>
+                                <input type="file" accept=".csv,.txt" onchange="handleFileUpload(event)" class="hidden" />
+                            </label>
+                            
+                            <button onclick="updateState({ showPasteArea: !state.showPasteArea })" class="bg-purple-600 text-white px-4 py-4 rounded-lg hover:bg-purple-700 transition-all flex items-center gap-2 font-medium">
+                                ${icons.fileText}
+                                <span class="hidden sm:inline">Incolla</span>
+                            </button>
+
+                            <button onclick="startQRScanner()" class="bg-green-600 text-white px-4 py-4 rounded-lg hover:bg-green-700 transition-all flex items-center gap-2 font-medium">
+                                ${icons.qrcode}
+                                <span class="hidden sm:inline">QR</span>
+                            </button>
+                            
+                            <button onclick="updateState({ showAddForm: !state.showAddForm })" class="bg-indigo-600 text-white px-4 py-4 rounded-lg hover:bg-indigo-700 transition-all flex items-center gap-2 font-medium">
+                                ${icons.plus}
+                                <span class="hidden sm:inline">Nuovo</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    ${state.showAddForm ? `
+                    <div class="bg-white rounded-2xl shadow-lg p-6 mb-6">
+                        <h3 class="text-xl font-bold text-gray-800 mb-4">Aggiungi Nuovo Cliente</h3>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                            <input type="text" placeholder="Partita IVA *" value="${state.newClient.piva}" oninput="state.newClient.piva = this.value" class="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none" />
+                            <input type="text" placeholder="Nome/Ragione Sociale *" value="${state.newClient.nome}" oninput="state.newClient.nome = this.value" class="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none" />
+                            <input type="text" placeholder="Categoria" value="${state.newClient.categoria}" oninput="state.newClient.categoria = this.value" class="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none" />
+                            <input type="text" placeholder="Telefono" value="${state.newClient.telefono}" oninput="state.newClient.telefono = this.value" class="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none" />
+                            <input type="email" placeholder="Email" value="${state.newClient.email}" oninput="state.newClient.email = this.value" class="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none" />
+                            <input type="text" placeholder="Indirizzo" value="${state.newClient.indirizzo}" oninput="state.newClient.indirizzo = this.value" class="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none" />
+                        </div>
+                        <div class="flex gap-3">
+                            <button onclick="addClient()" class="bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700 transition-all flex items-center gap-2">
+                                ${icons.check}
+                                Salva
+                            </button>
+                            <button onclick="updateState({ showAddForm: false })" class="bg-gray-300 text-gray-700 px-6 py-2 rounded-lg hover:bg-gray-400 transition-all">
+                                Annulla
+                            </button>
+                        </div>
+                    </div>
+                    ` : ''}
+
+                    ${state.showPasteArea ? `
+                    <div class="bg-white rounded-2xl shadow-lg p-6 mb-6">
+                        <h3 class="text-xl font-bold text-gray-800 mb-4">📋 Incolla i Dati dei Clienti</h3>
+                        <p class="text-sm text-gray-600 mb-3">Incolla qui i dati copiati da Excel, CSV o testo formattato. La prima riga deve contenere le intestazioni.</p>
+                        <textarea id="pasteTextarea" placeholder="Incolla qui i tuoi dati..." class="w-full h-48 px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none font-mono text-sm"></textarea>
+                        <div class="flex gap-3 mt-4">
+                            <button onclick="handlePasteText()" class="bg-purple-600 text-white px-6 py-2 rounded-lg hover:bg-purple-700 transition-all flex items-center gap-2">
+                                ${icons.check}
+                                Importa Dati
+                            </button>
+                            <button onclick="updateState({ showPasteArea: false })" class="bg-gray-300 text-gray-700 px-6 py-2 rounded-lg hover:bg-gray-400 transition-all">
+                                Annulla
+                            </button>
+                        </div>
+                    </div>
+                    ` : ''}
+
+                    ${state.clients.length > 0 ? `
+                    <div class="bg-white rounded-2xl shadow-lg p-6 mb-6">
+                        <div class="flex flex-col md:flex-row gap-4">
+                            <div class="flex-1 relative">
+                                ${icons.search}
+                                <input type="text" placeholder="Cerca per nome, P.IVA, email o telefono..." value="${state.searchTerm}" oninput="updateState({ searchTerm: this.value })" class="w-full pl-12 pr-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none" />
+                            </div>
+                            <select onchange="updateState({ filterCategory: this.value })" class="px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white">
+                                <option value="all">Tutte le categorie</option>
+                                ${categories.map(cat => `<option value="${cat}" ${state.filterCategory === cat ? 'selected' : ''}>${cat}</option>`).join('')}
+                            </select>
+                        </div>
+                        <p class="text-sm text-gray-500 mt-3">${filteredClients.length} risultati trovati</p>
+                    </div>
+
+                    <div class="bg-white rounded-2xl shadow-lg overflow-hidden">
+                        <div class="overflow-x-auto">
+                            <table class="w-full">
+                                <thead class="bg-indigo-600 text-white">
+                                    <tr>
+                                        <th class="px-4 py-3 text-left font-semibold text-sm">P.IVA</th>
+                                        <th class="px-4 py-3 text-left font-semibold text-sm">Nome</th>
+                                        <th class="px-4 py-3 text-left font-semibold text-sm">Categoria</th>
+                                        <th class="px-4 py-3 text-left font-semibold text-sm">Contatti</th>
+                                        <th class="px-4 py-3 text-left font-semibold text-sm">Indirizzo</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${filteredClients.map((client, index) => `
+                                    <tr class="${index % 2 === 0 ? 'bg-gray-50' : 'bg-white'} hover:bg-indigo-50 transition-colors">
+                                        <td class="px-4 py-3 font-mono text-xs md:text-sm text-gray-800">${client.piva || '-'}</td>
+                                        <td class="px-4 py-3 font-semibold text-sm text-gray-800">${client.nome || '-'}</td>
+                                        <td class="px-4 py-3">
+                                            ${client.categoria ? `<span class="bg-indigo-100 text-indigo-800 px-2 py-1 rounded-full text-xs font-medium">${client.categoria}</span>` : '-'}
+                                        </td>
+                                        <td class="px-4 py-3 text-xs text-gray-600">
+                                            ${client.telefono ? `<div>📞 ${client.telefono}</div>` : ''}
+                                            ${client.email ? `<div>✉️ ${client.email}</div>` : ''}
+                                            ${!client.telefono && !client.email ? '-' : ''}
+                                        </td>
+                                        <td class="px-4 py-3 text-xs text-gray-600">${client.indirizzo || '-'}</td>
+                                    </tr>
+                                    `).join('')}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                    ` : `
+                    <div class="bg-white rounded-2xl shadow-lg p-12 text-center">
+                        ${icons.fileText}
+                        <h3 class="text-xl font-semibold text-gray-700 mb-2 mt-4">Nessun cliente caricato</h3>
+                        <p class="text-gray-500">Carica un file, incolla dati, scansiona un QR code o aggiungi manualmente i tuoi clienti</p>
+                    </div>
+                    `}
+                </div>
+
+                ${state.showQRScanner ? `
+                <div class="fixed inset-0 bg-black bg-opacity-90 z-50 flex items-center justify-center p-4 qr-scanner-overlay">
+                    <div class="bg-white rounded-2xl shadow-2xl max-w-2xl w-full p-6">
+                        <div class="flex justify-between items-center mb-4">
+                            <h3 class="text-xl font-bold text-gray-800 flex items-center gap-2">
+                                ${icons.qrcode}
+                                Scansiona QR Code Cliente
+                            </h3>
+                            <button onclick="stopQRScanner()" class="bg-red-500 text-white p-2 rounded-lg hover:bg-red-600">
+                                ${icons.x}
+                            </button>
+                        </div>
+                        
+                        <div class="relative bg-black rounded-lg overflow-hidden">
+                            <video id="qrVideo" class="w-full h-auto" playsinline autoplay></video>
+                            <canvas id="qrCanvas" class="hidden"></canvas>
+                            
+                            <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
+                                <div class="border-4 border-green-500 w-64 h-64 rounded-lg opacity-50"></div>
+                            </div>
+                        </div>
+                        
+                        <p class="text-sm text-gray-600 mt-4 text-center">
+                            📱 Inquadra il QR code del cliente per aggiungerlo automaticamente
+                        </p>
+                        
+                        <div class="bg-blue-50 border border-blue-200 rounded-lg p-3 mt-4 text-xs">
+                            <strong>Formato QR supportati:</strong>
+                            <ul class="mt-2 space-y-1 text-gray-700">
+                                <li>• <strong>JSON:</strong> {"piva":"12345","nome":"Rossi SRL",...}</li>
+                                <li>• <strong>CSV:</strong> 12345678901,Rossi SRL,Fornitore,...</li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+                ` : ''}
+            `;
+        }
+
+        // Inizializza app
+        render();
+    </script>
+</body>
+</html>
